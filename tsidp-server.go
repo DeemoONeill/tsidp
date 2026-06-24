@@ -44,6 +44,7 @@ var (
 	flagHostname           = flag.String("hostname", cmp.Or(envknob.String("TS_HOSTNAME"), "idp"), "tsnet hostname to use instead of idp")
 	flagDir                = flag.String("dir", envknob.String("TS_STATE_DIR"), "tsnet state directory; a default one will be created if not provided")
 	flagEnableSTS          = flag.Bool("enable-sts", envknob.Bool("TSIDP_ENABLE_STS"), "enable OIDC STS token exchange support")
+	flagAccessTokenJWT     = flag.Bool("access-token-jwt", envknob.Bool("TSIDP_ACCESS_TOKEN_JWT"), "return access tokens in JWT format rather than as opaque tokens")
 	flagAdvertiseTags      = flag.String("advertise-tags", envknob.String("TS_ADVERTISE_TAGS"), "comma-separated advertise tags (e.g. tag:tsidp,tag:server); required when using OAuth client secrets")
 
 	// application logging levels
@@ -197,6 +198,7 @@ func main() {
 		*flagFunnel,
 		*flagUseLocalTailscaled,
 		*flagEnableSTS,
+		*flagAccessTokenJWT,
 	)
 
 	srv.SetServerURL(strings.TrimSuffix(st.Self.DNSName, "."), *flagPort)
