@@ -473,6 +473,14 @@ func (s *IDPServer) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
 	} else if ar.RedirectURI != "" {
 		newAR.RedirectURI = ar.RedirectURI
 	}
+	if s.jwtAccess {
+		newAR.JTI = rands.HexString(32)
+		at, shouldReturn := s.mintJWTAccessToken(w, r, allowedAudiences, newAR, who)
+		if shouldReturn {
+			return
+		}
+		newAccessToken = at
+	}
 
 	s.mu.Lock()
 	mak.Set(&s.accessToken, newAccessToken, newAR)
@@ -603,15 +611,23 @@ func (s *IDPServer) issueTokens(w http.ResponseWriter, r *http.Request, ar *Auth
 		return
 	}
 
-	// Add new access token and refresh token to the token store
 	at := rands.HexString(32)
+	// Add new access token and refresh token to the token store
 	rt := rands.HexString(32)
 
-	s.mu.Lock()
 	ar.IssuedAt = iat
 	ar.ValidTill = exp
 	ar.NotValidBefore = nbf
 	ar.JTI = jti // Store the JWT ID for introspection
+	if s.jwtAccess {
+		signedToken, shouldReturn := s.mintJWTAccessToken(w, r, audience, ar, who)
+		if shouldReturn {
+			return
+		}
+		at = signedToken
+
+	}
+	s.mu.Lock()
 	mak.Set(&s.accessToken, at, ar)
 
 	// Create a refresh token from the access token with longer validity
@@ -637,6 +653,51 @@ func (s *IDPServer) issueTokens(w http.ResponseWriter, r *http.Request, ar *Auth
 	}); err != nil {
 		writeHTTPError(w, r, http.StatusInternalServerError, ecServerError, "internal server error", err)
 	}
+}
+
+func (s *IDPServer) mintJWTAccessToken(w http.ResponseWriter, r *http.Request, audience jwt.Audience, ar *AuthRequest, who *apitype.WhoIsResponse) (string, bool) {
+	n := who.Node.View()
+	accessSigner, err := s.oidcAccessTokenSigner()
+	if err != nil {
+		writeHTTPError(w, r, http.StatusInternalServerError, ecServerError, "internal server error - could not get signer", err)
+		return "", true
+	}
+	claims :=
+		tailscaleClaims{
+			Claims: jwt.Claims{
+				Issuer:    s.serverURL,
+				Subject:   n.User().String(),
+				Audience:  audience,
+				Expiry:    jwt.NewNumericDate(ar.ValidTill),
+				NotBefore: jwt.NewNumericDate(ar.NotValidBefore),
+				IssuedAt:  jwt.NewNumericDate(ar.IssuedAt),
+				ID:        ar.JTI,
+			},
+		}
+	for _, scope := range ar.Scopes {
+		switch scope {
+		case "email":
+			claims.Email = s.realishEmail(who.UserProfile.LoginName)
+		case "profile":
+			if username, _, ok := strings.Cut(who.UserProfile.LoginName, "@"); ok {
+				claims.PreferredUsername = username
+			}
+			claims.Picture = who.UserProfile.ProfilePicURL
+		}
+	}
+
+	claimsMap := claims.toMap()
+	claimsMap["scope"] = strings.Join(ar.Scopes, " ")
+	claimsMap["client_id"] = ar.ClientID
+	if ar.ActorInfo != nil {
+		claimsMap["act"] = ar.ActorInfo
+	}
+	signedToken, err := jwt.Signed(accessSigner).Claims(claimsMap).CompactSerialize()
+	if err != nil {
+		writeHTTPError(w, r, http.StatusInternalServerError, ecServerError, "error creating JWT token", err)
+		return "", true
+	}
+	return signedToken, false
 }
 
 // identifyClient identifies the client making the request

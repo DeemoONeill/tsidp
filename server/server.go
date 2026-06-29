@@ -49,10 +49,12 @@ type IDPServer struct {
 	funnel      bool
 	localTSMode bool // use local tailscaled instead of tsnet
 	enableSTS   bool
+	jwtAccess   bool // returns the access token in jwt format instead of opaque
 
-	lazyMux        lazy.SyncValue[http.Handler]
-	lazySigningKey lazy.SyncValue[*signingKey]
-	lazySigner     lazy.SyncValue[jose.Signer]
+	lazyMux          lazy.SyncValue[http.Handler]
+	lazySigningKey   lazy.SyncValue[*signingKey]
+	lazySigner       lazy.SyncValue[jose.Signer]
+	lazyAccessSigner lazy.SyncValue[jose.Signer]
 
 	mu            sync.Mutex               // guards the fields below
 	code          map[string]*AuthRequest  // keyed by random hex
@@ -163,7 +165,7 @@ const (
 )
 
 // New creates a new IDPServer instance
-func New(lc *local.Client, stateDir string, funnel, localTSMode, enableSTS bool) *IDPServer {
+func New(lc *local.Client, stateDir string, funnel, localTSMode, enableSTS, accessTokenJWT bool) *IDPServer {
 	return &IDPServer{
 		lc:            lc,
 		stateDir:      stateDir,
@@ -174,6 +176,7 @@ func New(lc *local.Client, stateDir string, funnel, localTSMode, enableSTS bool)
 		accessToken:   make(map[string]*AuthRequest),
 		refreshToken:  make(map[string]*AuthRequest),
 		funnelClients: make(map[string]*FunnelClient),
+		jwtAccess:     accessTokenJWT,
 	}
 }
 
@@ -266,6 +269,23 @@ func (s *IDPServer) newMux() http.Handler {
 	protect := csrf.New()
 	protect.AddTrustedOrigin(s.serverURL)
 	return protect.Handler(mux)
+}
+
+// oidcAccessSigner returns a JOSE signer for signing JWT access tokens
+func (s *IDPServer) oidcAccessTokenSigner() (jose.Signer, error) {
+	return s.lazyAccessSigner.GetErr(func() (jose.Signer, error) {
+		sk, err := s.oidcPrivateKey()
+		if err != nil {
+			return nil, err
+		}
+		return jose.NewSigner(jose.SigningKey{
+			Algorithm: jose.RS256,
+			Key:       sk.Key,
+		}, &jose.SignerOptions{EmbedJWK: false, ExtraHeaders: map[jose.HeaderKey]any{
+			jose.HeaderType: "at+jwt",
+			"kid":           fmt.Sprint(sk.Kid),
+		}})
+	})
 }
 
 // oidcSigner returns a JOSE signer for signing JWT tokens
